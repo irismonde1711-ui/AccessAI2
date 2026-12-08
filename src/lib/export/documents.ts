@@ -23,7 +23,7 @@ function safeFilename(text: string): string {
   return (base || "AccessAI2 response").replace(/\s+/g, "-");
 }
 
-function triggerDownload(blob: Blob, filename: string) {
+export function triggerDownload(blob: Blob, filename: string) {
   const url = URL.createObjectURL(blob);
   const link = document.createElement("a");
   link.href = url;

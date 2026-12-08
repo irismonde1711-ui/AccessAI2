@@ -1,14 +1,18 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { LogoMark } from "@/components/ui/Logo";
 import { useVoiceInput } from "@/lib/useVoiceInput";
 import { useIsMobile } from "@/lib/useIsMobile";
+import { useLaunchedFiles } from "@/lib/useLaunchedFiles";
 import { PlusIcon, MicIcon, SendIcon, PinIcon, CloseIcon, MoreIcon } from "@/components/ui/Icons";
 import { ActionMenu } from "@/components/ui/ActionMenu";
 import { normaliseMarkdown } from "@/lib/markdown";
+import { TemplateFillPanel, type TemplateKind } from "@/components/chat/TemplateFillPanel";
+import { readDocxBlanks, type Blank } from "@/lib/templates/docx";
+import { readXlsxBlanks } from "@/lib/templates/xlsx";
 import { createClient } from "@/lib/supabase/client";
 import { downloadAsWord, downloadTablesAsExcel, hasTable, printAsPdf } from "@/lib/export/documents";
 
@@ -38,10 +42,48 @@ const ALLOWED_TYPES = [
 ];
 const MAX_FILE_BYTES = 10 * 1024 * 1024;
 
+// A file the operating system hands over can arrive with no MIME type at all,
+// so the extension has to be allowed to speak for it. These must stay in step
+// with ALLOWED_TYPES above and with file_handlers in the manifest.
+const ALLOWED_EXTENSIONS = [
+  ".pdf",
+  ".doc",
+  ".docx",
+  ".xls",
+  ".xlsx",
+  ".csv",
+  ".txt",
+  ".png",
+  ".jpg",
+  ".jpeg",
+];
+
+function isAllowedFile(file: File): boolean {
+  if (ALLOWED_TYPES.includes(file.type)) return true;
+  const dot = file.name.lastIndexOf(".");
+  return dot !== -1 && ALLOWED_EXTENSIONS.includes(file.name.slice(dot).toLowerCase());
+}
+
 // What the conversation shows when someone asks for a document back in an
 // editable form, so the transcript reads as a request they made.
 const CONVERT_REQUEST = "Give me this document back as an editable draft.";
 const FILL_REQUEST = "Help me fill this template in.";
+
+// Word and Excel templates are filled in the file itself rather than
+// rewritten from markdown, so the author's layout survives. Anything else -
+// a PDF, a scan, a plain-text form - still goes the long way round.
+const IN_PLACE_TYPES: Record<string, TemplateKind> = {
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx",
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx",
+};
+
+function inPlaceKind(file: File): TemplateKind | null {
+  const byType = IN_PLACE_TYPES[file.type];
+  if (byType) return byType;
+  if (file.name.toLowerCase().endsWith(".docx")) return "docx";
+  if (file.name.toLowerCase().endsWith(".xlsx")) return "xlsx";
+  return null;
+}
 
 type ResponseLength = "auto" | "brief" | "detailed";
 
@@ -149,6 +191,11 @@ export function ChatView({
   // answers — and the second one carries no file, so the instruction has to
   // survive one more turn and then stop.
   const [awaitingFillAnswers, setAwaitingFillAnswers] = useState(false);
+  const [templateFill, setTemplateFill] = useState<{
+    file: File;
+    kind: TemplateKind;
+    blanks: Blank[];
+  } | null>(null);
   const [messagesRemaining, setMessagesRemaining] = useState<number | null>(null);
   const [documentsUnlockAt, setDocumentsUnlockAt] = useState<string | null>(null);
   const sessionIdRef = useRef<string | null>(initialSessionId);
@@ -263,6 +310,37 @@ export function ChatView({
     } finally {
       setTranslatingId(null);
     }
+  }
+
+  // "Fill this in" takes the in-place route when it can: a Word or Excel
+  // template whose blanks can be read straight out of the file is filled in
+  // the file, so nothing about the author's formatting is rebuilt or guessed.
+  // When there is no such file, or no blank can be found in it, this falls
+  // through to the conversational fill that handles everything else.
+  async function handleFillRequest(e: React.SyntheticEvent) {
+    e.preventDefault();
+    if (streaming) return;
+
+    for (const attachment of attachments) {
+      const kind = inPlaceKind(attachment.file);
+      if (!kind) continue;
+      try {
+        const blanks =
+          kind === "docx"
+            ? await readDocxBlanks(attachment.file)
+            : await readXlsxBlanks(attachment.file);
+        if (blanks.length === 0) continue;
+        setTemplateFill({ file: attachment.file, kind, blanks });
+        setAttachError(null);
+        return;
+      } catch (err) {
+        // A file we cannot open in the browser is not a dead end; the model
+        // can still read it the long way.
+        console.error("[template fill] could not read blanks:", err);
+      }
+    }
+
+    await handleSend(e, "fill");
   }
 
   async function handleSend(e: React.SyntheticEvent, documentAction?: "convert" | "fill") {
@@ -457,9 +535,9 @@ export function ChatView({
     );
   }
 
-  function handleFilesSelected(e: React.ChangeEvent<HTMLInputElement>) {
-    const files = Array.from(e.target.files ?? []);
-    e.target.value = "";
+  // Shared by the picker and by a document Windows opened the app with, so a
+  // file arriving from Explorer is checked exactly as one chosen in here.
+  const addFiles = useCallback((files: File[]) => {
     setAttachError(null);
 
     for (const file of files) {
@@ -467,15 +545,28 @@ export function ChatView({
         setAttachError(`${file.name} is over the 10MB limit.`);
         continue;
       }
-      if (!ALLOWED_TYPES.includes(file.type)) {
+      if (!isAllowedFile(file)) {
         setAttachError(`${file.name} isn't a supported file type.`);
         continue;
       }
       setAttachments((prev) => [...prev, { file, id: crypto.randomUUID() }]);
     }
+  }, []);
+
+  function handleFilesSelected(e: React.ChangeEvent<HTMLInputElement>) {
+    const files = Array.from(e.target.files ?? []);
+    e.target.value = "";
+    addFiles(files);
   }
 
+  // Right-click a contract in Explorer, Open with AccessAI2, and it lands in
+  // the composer with "Make it editable" and "Fill this in" already offered.
+  useLaunchedFiles(addFiles);
+
   function removeAttachment(id: string) {
+    const going = attachments.find((a) => a.id === id);
+    // The form below is about one of these files; it should not outlive it.
+    if (going && templateFill?.file === going.file) setTemplateFill(null);
     setAttachments((prev) => prev.filter((a) => a.id !== id));
   }
 
@@ -503,6 +594,14 @@ export function ChatView({
 
   const composer = (
     <form onSubmit={handleSend} className="mx-auto w-full max-w-2xl">
+      {templateFill && (
+        <TemplateFillPanel
+          file={templateFill.file}
+          kind={templateFill.kind}
+          blanks={templateFill.blanks}
+          onClose={() => setTemplateFill(null)}
+        />
+      )}
       {attachments.length > 0 && (
         <div className="mb-2 flex flex-wrap gap-2">
           {attachments.map((a) => (
@@ -534,9 +633,9 @@ export function ChatView({
           {attachments.some((a) => !a.file.type.startsWith("image/")) && (
             <button
               type="button"
-              onClick={(e) => handleSend(e, "fill")}
+              onClick={handleFillRequest}
               disabled={streaming}
-              title="Work out every blank in the template and ask you for them, then complete the document"
+              title="Find every blank in the template and ask you for them. Word and Excel files are filled in the file itself, keeping their layout"
               className="flex items-center gap-1.5 rounded-full border border-teal/40 bg-teal/10 px-3 py-1 text-xs font-medium text-teal transition hover:bg-teal/20 disabled:opacity-50"
             >
               Fill this in
