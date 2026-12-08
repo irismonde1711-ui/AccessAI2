@@ -89,16 +89,10 @@ practitioner actually has to do:
   clients), with a cooldown
 - Post-signup subscribe prompt
 
-**Installable app (PWA / Windows desktop app)**
-- `manifest.ts` with `display: standalone`, maskable icons, a stable app `id`
-- Installs to the desktop or home screen and launches without browser chrome
-- **File handlers** — an installed copy appears in Windows' "Open with" menu
-  for PDF, DOC, DOCX, XLS, XLSX, CSV, TXT, PNG and JPEG. The document lands in
-  the composer with "Make it editable" and "Fill this in" already offered
-- `launch_handler: focus-existing` — a second document goes to the window
-  already open, keeping the conversation and the signed-in session
-- Jump-list shortcuts for a new conversation and for pricing
+**Installable app (PWA)**
+- `manifest.ts` with `display: standalone`, maskable icons
 - Static-asset service worker (never caches HTML or API responses)
+- Installs to the desktop or home screen and launches without browser chrome
 
 **Analytics**
 - Google Ads tag (`AW-18496797402`), production only
@@ -304,11 +298,11 @@ Recorded here so they are not rediscovered later.
    checks against the live site.
 6. **PDF form fields are not filled.** In-place filling covers Word and Excel;
    a true AcroForm PDF is read but not written.
-7. **OS-level file handling is Chromium-only.** The manifest declares
-   `file_handlers`, so an installed copy appears in Windows' "Open with" menu
-   for the document types the composer accepts — but the API exists only in
-   Chromium browsers (Chrome, Edge), and only once the app is installed.
-   Safari and Firefox users get the file picker as before.
+7. **No OS-level file handling.** The PWA installs, but `file_handlers` is not
+   declared, so "Open with AccessAI2" does not appear in the operating system's
+   file menu. It was built and then reverted, pending the auditor's feedback on
+   whether AccessAI2 becomes a Windows app at all — see commit `47d4ae7` for
+   the implementation. That API is Chromium-only in any case.
 8. **`/pricing` has no page title** of its own, so it falls back to the root
    default instead of reading "Pricing — AccessAI2".
 

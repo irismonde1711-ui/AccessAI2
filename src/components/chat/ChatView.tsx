@@ -1,12 +1,11 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { LogoMark } from "@/components/ui/Logo";
 import { useVoiceInput } from "@/lib/useVoiceInput";
 import { useIsMobile } from "@/lib/useIsMobile";
-import { useLaunchedFiles } from "@/lib/useLaunchedFiles";
 import { PlusIcon, MicIcon, SendIcon, PinIcon, CloseIcon, MoreIcon } from "@/components/ui/Icons";
 import { ActionMenu } from "@/components/ui/ActionMenu";
 import { normaliseMarkdown } from "@/lib/markdown";
@@ -41,28 +40,6 @@ const ALLOWED_TYPES = [
   "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
 ];
 const MAX_FILE_BYTES = 10 * 1024 * 1024;
-
-// A file the operating system hands over can arrive with no MIME type at all,
-// so the extension has to be allowed to speak for it. These must stay in step
-// with ALLOWED_TYPES above and with file_handlers in the manifest.
-const ALLOWED_EXTENSIONS = [
-  ".pdf",
-  ".doc",
-  ".docx",
-  ".xls",
-  ".xlsx",
-  ".csv",
-  ".txt",
-  ".png",
-  ".jpg",
-  ".jpeg",
-];
-
-function isAllowedFile(file: File): boolean {
-  if (ALLOWED_TYPES.includes(file.type)) return true;
-  const dot = file.name.lastIndexOf(".");
-  return dot !== -1 && ALLOWED_EXTENSIONS.includes(file.name.slice(dot).toLowerCase());
-}
 
 // What the conversation shows when someone asks for a document back in an
 // editable form, so the transcript reads as a request they made.
@@ -535,9 +512,9 @@ export function ChatView({
     );
   }
 
-  // Shared by the picker and by a document Windows opened the app with, so a
-  // file arriving from Explorer is checked exactly as one chosen in here.
-  const addFiles = useCallback((files: File[]) => {
+  function handleFilesSelected(e: React.ChangeEvent<HTMLInputElement>) {
+    const files = Array.from(e.target.files ?? []);
+    e.target.value = "";
     setAttachError(null);
 
     for (const file of files) {
@@ -545,23 +522,13 @@ export function ChatView({
         setAttachError(`${file.name} is over the 10MB limit.`);
         continue;
       }
-      if (!isAllowedFile(file)) {
+      if (!ALLOWED_TYPES.includes(file.type)) {
         setAttachError(`${file.name} isn't a supported file type.`);
         continue;
       }
       setAttachments((prev) => [...prev, { file, id: crypto.randomUUID() }]);
     }
-  }, []);
-
-  function handleFilesSelected(e: React.ChangeEvent<HTMLInputElement>) {
-    const files = Array.from(e.target.files ?? []);
-    e.target.value = "";
-    addFiles(files);
   }
-
-  // Right-click a contract in Explorer, Open with AccessAI2, and it lands in
-  // the composer with "Make it editable" and "Fill this in" already offered.
-  useLaunchedFiles(addFiles);
 
   function removeAttachment(id: string) {
     const going = attachments.find((a) => a.id === id);
