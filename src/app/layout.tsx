@@ -30,6 +30,13 @@ export const metadata: Metadata = {
   description:
     "An AI assistant for governance, risk, HR, finance, tax and ESG work: ask a question, review a document, and draft the email that follows.",
   applicationName: "AccessAI2",
+  // Added to the Home Screen, iOS labels the icon from the page title unless
+  // told otherwise, which would read "AccessAI2 — compliance, drafting and
+  // document review" cut off mid-word under the icon.
+  appleWebApp: {
+    capable: true,
+    title: "AccessAI2",
+  },
   // Ads and shared links show this card rather than a bare URL.
   openGraph: {
     type: "website",
