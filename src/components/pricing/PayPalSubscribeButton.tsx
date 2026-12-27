@@ -7,8 +7,8 @@ import { PLAN_PRICE } from "@/lib/data/subscription";
 
 type PayPalButtons = (opts: {
   style?: Record<string, string | number>;
-  createOrder: () => Promise<string>;
-  onApprove: (data: { orderID: string }) => Promise<void>;
+  createSubscription: () => Promise<string>;
+  onApprove: (data: { subscriptionID?: string | null }) => Promise<void>;
   onCancel?: () => void;
   onError?: (err: unknown) => void;
 }) => { render: (target: HTMLElement) => Promise<void> };
@@ -21,9 +21,11 @@ declare global {
 
 const CLIENT_ID = process.env.NEXT_PUBLIC_PAYPAL_CLIENT_ID;
 
-// Checkout runs against our own API rather than a hosted button, so the app
-// knows the moment a payment succeeds: the order is created for the signed-in
-// account and captured server-side, which is what unlocks Pro.
+// Pro is a recurring plan, not a one-off payment: the subscriber agrees once
+// and PayPal charges them every month from then on. The subscription is
+// created against our own API rather than a hosted button so it is tied to
+// the signed-in account, which is what lets a renewal arriving next month
+// find the right person.
 export function PayPalSubscribeButton({
   onSuccess,
 }: {
@@ -42,27 +44,32 @@ export function PayPalSubscribeButton({
 
       window.paypal
         .Buttons({
-          style: { shape: "pill", color: "gold", label: "pay", height: 45 },
-          createOrder: async () => {
+          style: { shape: "pill", color: "gold", label: "subscribe", height: 45 },
+          createSubscription: async () => {
             setError(null);
-            const res = await fetch("/api/paypal/orders", { method: "POST" });
+            const res = await fetch("/api/paypal/subscriptions", { method: "POST" });
             const data = await res.json().catch(() => ({}));
-            if (!res.ok) throw new Error(data.error ?? "Could not start the payment.");
+            if (!res.ok) throw new Error(data.error ?? "Could not start the subscription.");
             return data.id as string;
           },
-          onApprove: async ({ orderID }) => {
+          onApprove: async ({ subscriptionID }) => {
+            if (!subscriptionID) {
+              setError("PayPal did not return a subscription. Please try again.");
+              return;
+            }
             setBusy(true);
             try {
-              const res = await fetch("/api/paypal/orders/capture", {
+              const res = await fetch("/api/paypal/subscriptions/activate", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ orderId: orderID }),
+                body: JSON.stringify({ subscriptionId: subscriptionID }),
               });
               const data = await res.json().catch(() => ({}));
-              if (!res.ok) throw new Error(data.error ?? "The payment did not complete.");
+              if (!res.ok) throw new Error(data.error ?? "The subscription did not start.");
               // Reported here rather than on the confirmation screen: this is
-              // the one point that runs exactly once per captured payment.
-              trackPurchase(orderID, Number(PLAN_PRICE));
+              // the one point that runs exactly once per new subscriber. Later
+              // renewals are not sign-ups and are deliberately not counted.
+              trackPurchase(subscriptionID, Number(PLAN_PRICE));
               onSuccess(data.expiresAt as string);
             } catch (err) {
               setError(
@@ -99,7 +106,7 @@ export function PayPalSubscribeButton({
   return (
     <>
       <Script
-        src={`https://www.paypal.com/sdk/js?client-id=${CLIENT_ID}&currency=AUD&intent=capture&disable-funding=venmo,paylater`}
+        src={`https://www.paypal.com/sdk/js?client-id=${CLIENT_ID}&currency=AUD&vault=true&intent=subscription&disable-funding=venmo,paylater`}
         strategy="afterInteractive"
         onReady={() => mount(hostRef.current)}
       />
@@ -116,7 +123,7 @@ export function PayPalSubscribeButton({
       )}
       {busy && (
         <p className="mt-2 text-center text-xs text-muted-grey dark:text-white/50">
-          Confirming your payment…
+          Setting up your subscription…
         </p>
       )}
       {error && <p className="mt-2 text-center text-xs text-red-500">{error}</p>}

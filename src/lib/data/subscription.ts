@@ -27,6 +27,8 @@ export const PLAN_CURRENCY = "AUD";
 
 type Payment = {
   orderId?: string | null;
+  /** Set for recurring plans; absent for the older one-off payments. */
+  subscriptionId?: string | null;
   payerEmail?: string | null;
   amount?: string | null;
   currency?: string | null;
@@ -60,8 +62,11 @@ export async function grantSubscription(
     status: "active" as const,
     started_at: now.toISOString(),
     expires_at: expiresAt.toISOString(),
-    paypal_order_id: payment.orderId ?? null,
     paypal_payer_email: payment.payerEmail ?? null,
+    // Only written when supplied: a renewal knows its subscription but not the
+    // original order, and blanking the other id would lose the audit trail.
+    ...(payment.orderId ? { paypal_order_id: payment.orderId } : {}),
+    ...(payment.subscriptionId ? { paypal_subscription_id: payment.subscriptionId } : {}),
     ...(payment.amount ? { amount: payment.amount } : {}),
     ...(payment.currency ? { currency: payment.currency } : {}),
   };
@@ -73,4 +78,23 @@ export async function grantSubscription(
   }
 
   return expiresAt.toISOString();
+}
+
+/**
+ * Marks a subscription PayPal has stopped billing. The paid days already
+ * bought are left alone — the person keeps what they paid for, and simply is
+ * not charged again.
+ */
+export async function markSubscriptionStopped(
+  admin: SupabaseClient,
+  paypalSubscriptionId: string,
+  status: "cancelled" | "suspended" | "expired",
+): Promise<boolean> {
+  const { data } = await admin
+    .from("subscriptions")
+    .update({ status })
+    .eq("paypal_subscription_id", paypalSubscriptionId)
+    .select("id")
+    .maybeSingle();
+  return Boolean(data);
 }
